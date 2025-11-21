@@ -4,6 +4,9 @@ class AuthService {
   static const String _nicknameKey = 'user_nickname';
   static const String _emailKey = 'user_email';
   static const String _isRegisteredKey = 'is_registered';
+  static const String _mapLatKey = 'map_center_lat';
+  static const String _mapLngKey = 'map_center_lng';
+  static const String _mapZoomKey = 'map_zoom';
 
   // Register a new user
   static Future<bool> register({
@@ -93,6 +96,42 @@ class AuthService {
       return prefs.getBool('share_location') ?? false;
     } catch (e) {
       return false;
+    }
+  }
+
+  // Save map position (center + zoom)
+  static Future<void> saveMapPosition(
+    double latitude,
+    double longitude,
+    double zoom,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_mapLatKey, latitude);
+      await prefs.setDouble(_mapLngKey, longitude);
+      await prefs.setDouble(_mapZoomKey, zoom);
+    } catch (e) {
+      // ignore errors silently
+    }
+  }
+
+  // Get last saved map position
+  static Future<Map<String, double>?> getMapPosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lat = prefs.getDouble(_mapLatKey);
+      final lng = prefs.getDouble(_mapLngKey);
+      final zoom = prefs.getDouble(_mapZoomKey);
+      if (lat == null || lng == null || zoom == null) {
+        return null;
+      }
+      return {
+        'latitude': lat,
+        'longitude': lng,
+        'zoom': zoom,
+      };
+    } catch (e) {
+      return null;
     }
   }
 }

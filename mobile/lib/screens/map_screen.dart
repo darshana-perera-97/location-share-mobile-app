@@ -25,6 +25,8 @@ class _MapScreenState extends State<MapScreen> {
   Timer? _locationUpdateTimer;
   StreamSubscription<QuerySnapshot>? _locationsSubscription;
   List<Map<String, dynamic>> _otherUsersLocations = [];
+  LatLng? _savedMapCenter;
+  double? _savedMapZoom;
 
   @override
   void initState() {
@@ -38,9 +40,17 @@ class _MapScreenState extends State<MapScreen> {
   Future<void> _loadSavedData() async {
     final nickname = await AuthService.getNickname();
     final shareLocation = await AuthService.getShareLocation();
+    final mapPosition = await AuthService.getMapPosition();
     setState(() {
       _nickname = nickname;
       _shareLocation = shareLocation;
+      if (mapPosition != null) {
+        _savedMapCenter = LatLng(
+          mapPosition['latitude']!,
+          mapPosition['longitude']!,
+        );
+        _savedMapZoom = mapPosition['zoom'];
+      }
     });
   }
 
@@ -85,6 +95,8 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         _currentPosition = position;
         _isLoading = false;
+        _savedMapCenter ??= LatLng(position.latitude, position.longitude);
+        _savedMapZoom ??= 15.0;
       });
 
       // Save location to Firebase if sharing is enabled
@@ -112,12 +124,20 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _centerOnLocation() {
-    if (_currentPosition != null && mounted) {
+    if (!mounted) return;
+    LatLng? target;
+    double zoom = _getInitialZoom();
+    if (_currentPosition != null) {
+      target = LatLng(_currentPosition!.latitude, _currentPosition!.longitude);
+      zoom = _savedMapZoom ?? 15.0;
+    } else if (_savedMapCenter != null) {
+      target = _savedMapCenter;
+      zoom = _savedMapZoom ?? zoom;
+    }
+    if (target != null) {
       try {
-        _mapController.move(
-          LatLng(_currentPosition!.latitude, _currentPosition!.longitude),
-          15.0,
-        );
+        _mapController.move(target, zoom);
+        _saveMapViewState(target, zoom);
       } catch (e) {
         // Map might not be ready yet, ignore the error
       }
@@ -181,6 +201,41 @@ class _MapScreenState extends State<MapScreen> {
     _locationUpdateTimer = null;
   }
 
+  LatLng _getInitialCenter() {
+    if (_savedMapCenter != null) {
+      return _savedMapCenter!;
+    }
+    if (_currentPosition != null) {
+      return LatLng(_currentPosition!.latitude, _currentPosition!.longitude);
+    }
+    return const LatLng(0, 0);
+  }
+
+  double _getInitialZoom() {
+    if (_savedMapZoom != null) {
+      return _savedMapZoom!;
+    }
+    if (_currentPosition != null) {
+      return 15.0;
+    }
+    return 3.0;
+  }
+
+  Future<void> _saveMapViewState(LatLng center, double zoom) async {
+    await AuthService.saveMapPosition(center.latitude, center.longitude, zoom);
+    _savedMapCenter = center;
+    _savedMapZoom = zoom;
+  }
+
+  void _handleMapPositionChanged(dynamic position, bool hasGesture) {
+    if (!hasGesture) return;
+    final center = position.center;
+    final zoom = position.zoom;
+    if (center != null && zoom != null) {
+      _saveMapViewState(center, zoom);
+    }
+  }
+
   Future<void> _showShareDialog() async {
     final nicknameController = TextEditingController(text: _nickname ?? '');
     bool shareLocation = _shareLocation;
@@ -200,14 +255,29 @@ class _MapScreenState extends State<MapScreen> {
                   color: const Color(0xFF142328),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: Padding(
-                padding: const EdgeInsets.all(24.0),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header with icon
-                    Row(
+                child: SafeArea(
+                  child: Builder(
+                    builder: (dialogContext) {
+                      final mediaQuery = MediaQuery.of(dialogContext);
+                      return Padding(
+                        padding: EdgeInsets.only(
+                          bottom: mediaQuery.viewInsets.bottom,
+                        ),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24.0),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: 420,
+                              minWidth: 300,
+                              maxHeight: mediaQuery.size.height * 0.85,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 8),
+                                // Header with icon
+                                Row(
                       children: [
                         Container(
                           padding: const EdgeInsets.all(12),
@@ -381,122 +451,125 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                     const SizedBox(height: 24),
                     
-                    // Action buttons
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () {
-                              Navigator.of(context).pop();
-                            },
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              side: BorderSide(color: Colors.grey[600]!),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text(
-                              'Cancel',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: ElevatedButton(
-                            onPressed: () async {
-                              final nickname = nicknameController.text.trim();
-                              if (nickname.isEmpty) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Please enter a nickname'),
-                                    backgroundColor: Colors.red,
-                                    behavior: SnackBarBehavior.floating,
-                                  ),
-                                );
-                                return;
-                              }
-
-                              // Save nickname and share location state
-                              await AuthService.saveNickname(nickname);
-                              await AuthService.saveShareLocation(shareLocation);
-
-                              // Handle Firebase location saving/deletion
-                              if (shareLocation && _currentPosition != null) {
-                                // Save location to Firebase
-                                await FirebaseService.saveLocation(
-                                  latitude: _currentPosition!.latitude,
-                                  longitude: _currentPosition!.longitude,
-                                  nickname: nickname,
-                                );
-                                _startLocationUpdates();
-                              } else {
-                                // Delete location from Firebase when sharing is disabled
-                                await _deleteLocationFromFirebase();
-                                _stopLocationUpdates();
-                              }
-
-                              setState(() {
-                                _nickname = nickname;
-                                _shareLocation = shareLocation;
-                              });
-
-                              if (mounted) {
-                                Navigator.of(context).pop();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.check_circle,
-                                          color: Colors.white,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            shareLocation
-                                                ? 'Location sharing enabled'
-                                                : 'Location sharing disabled',
+                                // Action buttons
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        onPressed: () {
+                                          Navigator.of(context).pop();
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(vertical: 16),
+                                          side: BorderSide(color: Colors.grey[600]!),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(12),
                                           ),
                                         ),
-                                      ],
+                                        child: const Text(
+                                          'Cancel',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    backgroundColor: const Color(0xFF06D572),
-                                    behavior: SnackBarBehavior.floating,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: ElevatedButton(
+                                        onPressed: () async {
+                                          final nickname = nicknameController.text.trim();
+                                          if (nickname.isEmpty) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              const SnackBar(
+                                                content: Text('Please enter a nickname'),
+                                                backgroundColor: Colors.red,
+                                                behavior: SnackBarBehavior.floating,
+                                              ),
+                                            );
+                                            return;
+                                          }
+
+                                          // Save nickname and share location state
+                                          await AuthService.saveNickname(nickname);
+                                          await AuthService.saveShareLocation(shareLocation);
+
+                                          // Handle Firebase location saving/deletion
+                                          if (shareLocation && _currentPosition != null) {
+                                            await FirebaseService.saveLocation(
+                                              latitude: _currentPosition!.latitude,
+                                              longitude: _currentPosition!.longitude,
+                                              nickname: nickname,
+                                            );
+                                            _startLocationUpdates();
+                                          } else {
+                                            await _deleteLocationFromFirebase();
+                                            _stopLocationUpdates();
+                                          }
+
+                                          setState(() {
+                                            _nickname = nickname;
+                                            _shareLocation = shareLocation;
+                                          });
+
+                                          if (mounted) {
+                                            Navigator.of(context).pop();
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Row(
+                                                  children: [
+                                                    const Icon(
+                                                      Icons.check_circle,
+                                                      color: Colors.white,
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: Text(
+                                                        shareLocation
+                                                            ? 'Location sharing enabled'
+                                                            : 'Location sharing disabled',
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                backgroundColor: const Color(0xFF06D572),
+                                                behavior: SnackBarBehavior.floating,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: const Color(0xFF06D572),
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(vertical: 16),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(12),
+                                          ),
+                                          elevation: 0,
+                                        ),
+                                        child: const Text(
+                                          'Save',
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                );
-                              }
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF06D572),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              elevation: 0,
-                            ),
-                            child: const Text(
-                              'Save',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
+                      );
+                    },
+                  ),
                 ),
               ),
             );
@@ -606,19 +679,17 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
                 )
-              : _currentPosition != null
+              : (_currentPosition != null || _savedMapCenter != null)
                   ? Stack(
                       children: [
                         FlutterMap(
                           mapController: _mapController,
                           options: MapOptions(
-                            initialCenter: LatLng(
-                              _currentPosition!.latitude,
-                              _currentPosition!.longitude,
-                            ),
-                            initialZoom: 15.0,
+                            initialCenter: _getInitialCenter(),
+                            initialZoom: _getInitialZoom(),
                             minZoom: 3.0,
                             maxZoom: 18.0,
+                            onPositionChanged: _handleMapPositionChanged,
                           ),
                           children: [
                             TileLayer(
@@ -647,7 +718,7 @@ class _MapScreenState extends State<MapScreen> {
                   : const Center(
                       child: Text('Unable to get location'),
                     ),
-      floatingActionButton: _currentPosition != null
+      floatingActionButton: (_currentPosition != null || _savedMapCenter != null)
           ? FloatingActionButton(
               onPressed: _centerOnLocation,
               backgroundColor: const Color(0xFF06D572),
@@ -664,17 +735,38 @@ class _MapScreenState extends State<MapScreen> {
           final List<Map<String, dynamic>> locations = [];
           final currentUserId = _nickname?.toLowerCase().replaceAll(' ', '_');
           
+          final now = DateTime.now();
           for (var doc in snapshot.docs) {
             final data = doc.data() as Map<String, dynamic>;
             final userId = doc.id;
-            
+
+            final latitude = data['latitude'];
+            final longitude = data['longitude'];
+            if (latitude == null || longitude == null) continue;
+
+            DateTime? updatedTime;
+            final timestampField = data['timestamp'];
+            if (timestampField is Timestamp) {
+              updatedTime = timestampField.toDate();
+            } else if (timestampField is DateTime) {
+              updatedTime = timestampField;
+            } else if (timestampField is String) {
+              updatedTime = DateTime.tryParse(timestampField);
+            }
+
+            if (updatedTime == null ||
+                now.difference(updatedTime) > const Duration(minutes: 5)) {
+              continue;
+            }
+
             // Skip current user's location (we show it separately)
-            if (userId != currentUserId && data['latitude'] != null && data['longitude'] != null) {
+            if (userId != currentUserId) {
               locations.add({
                 'nickname': data['nickname'] ?? 'Unknown',
-                'latitude': data['latitude'],
-                'longitude': data['longitude'],
+                'latitude': (latitude as num).toDouble(),
+                'longitude': (longitude as num).toDouble(),
                 'userId': userId,
+                'updatedAt': updatedTime,
               });
             }
           }
@@ -727,14 +819,32 @@ class _MapScreenState extends State<MapScreen> {
       markers.add(
         Marker(
           point: LatLng(
-            location['latitude'] as double,
-            location['longitude'] as double,
+            (location['latitude'] as num).toDouble(),
+            (location['longitude'] as num).toDouble(),
           ),
-          width: 60,
-          height: 60,
+          width: 70,
+          height: 80,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacity(0.75),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  location['nickname'] as String,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(height: 6),
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
@@ -748,25 +858,7 @@ class _MapScreenState extends State<MapScreen> {
                 child: const Icon(
                   Icons.person,
                   color: Colors.white,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.7),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  location['nickname'] as String,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  size: 22,
                 ),
               ),
             ],
